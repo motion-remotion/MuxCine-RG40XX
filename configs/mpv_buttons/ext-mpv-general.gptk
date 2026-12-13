@@ -1,0 +1,21 @@
+[controls]
+overlay = clear
+
+a = h
+a_hk = q
+b = q
+x = w
+y = g
+
+up = up
+down = z
+left = left
+right = right
+
+l1 = b
+l2 = k
+r1 = n
+r2 = l
+
+start = space
+select = j

@@ -1,0 +1,30 @@
+{
+  "tmdb_api_key": "",
+  "xmltv_url": "",
+  "custom_mpv_mapped": false,
+  "scrape_language": "auto",
+  "scrape_folders": [
+    "/mnt/mmc/ROMS/Videos/Cartoons"
+  ],
+  "mpv_bindings": {
+    "A": "cycle pause",
+    "B": "quit",
+    "X": "cycle sub",
+    "Y": "show-progress",
+    "L1": "seek -60",
+    "R1": "seek 60",
+    "L2": "seek -10",
+    "R2": "seek 10",
+    "SELECT": "cycle audio",
+    "START": "cycle pause",
+    "DPAD_LEFT": "seek -10",
+    "DPAD_RIGHT": "seek 10",
+    "DPAD_UP": "add volume 5",
+    "DPAD_DOWN": "add volume -5"
+  },
+  "language": "en-US",
+  "media_roots": [
+    "/mnt/mmc/ROMS/Videos",
+    "/mnt/sdcard/ROMS/Videos"
+  ]
+}
