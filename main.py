@@ -24,7 +24,7 @@ LIBRARY_PATH = os.path.join(APP_DIR, "library.json")
 CACHE_DIR = os.path.join(APP_DIR, "cache")
 INPUT_CONF_PATH = os.path.join(APP_DIR, "input.conf")
 SPLASH_PATH = os.path.join(APP_DIR, "images", "system", "splash.jpg")
-APP_VERSION = "v1.0.0"
+APP_VERSION = "v1.2.0"
 
 
 SCREEN_W = 640
@@ -137,7 +137,9 @@ SDL_CONTROLLER_BUTTON_DPAD_UP = 11
 SDL_CONTROLLER_BUTTON_DPAD_DOWN = 12
 SDL_CONTROLLER_BUTTON_DPAD_LEFT = 13
 SDL_CONTROLLER_BUTTON_DPAD_RIGHT = 14
-
+SDL_CONTROLLER_AXIS_LEFTY = 1
+SDL_CONTROLLER_AXIS_TRIGGERLEFT = 4
+SDL_CONTROLLER_AXIS_TRIGGERRIGHT = 5
 SDL_CONTROLLER_AXIS_TRIGGERLEFT = 4
 SDL_CONTROLLER_AXIS_TRIGGERRIGHT = 5
 
@@ -222,9 +224,17 @@ sdl.SDL_CreateTextureFromSurface.restype = ctypes.c_void_p
 sdl.SDL_QueryTexture.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
 sdl.SDL_DestroyTexture.argtypes = [ctypes.c_void_p]
 sdl.SDL_FreeSurface.argtypes = [ctypes.c_void_p]
+sdl.SDL_LockSurface.argtypes = [ctypes.c_void_p]
+sdl.SDL_LockSurface.restype = ctypes.c_int
+sdl.SDL_UnlockSurface.argtypes = [ctypes.c_void_p]
+sdl_img.IMG_Load.argtypes = [ctypes.c_char_p]
+sdl_img.IMG_Load.restype = ctypes.c_void_p
 sdl.SDL_PollEvent.argtypes = [ctypes.POINTER(SDL_Event)]
 sdl.SDL_PollEvent.restype = ctypes.c_int
 sdl.SDL_Delay.argtypes = [ctypes.c_uint32]
+sdl.SDL_Delay.argtypes = [ctypes.c_uint32]
+sdl.SDL_GetTicks.argtypes = []
+sdl.SDL_GetTicks.restype = ctypes.c_uint32
 sdl.SDL_NumJoysticks.restype = ctypes.c_int
 sdl.SDL_IsGameController.argtypes = [ctypes.c_int]
 sdl.SDL_IsGameController.restype = ctypes.c_int
@@ -255,6 +265,10 @@ class UI:
         self.tex_cache = {}
         self.l2_held = False
         self.r2_held = False
+        self.l2_held = False
+        self.r2_held = False
+        self.ly_dir = 0
+        self.ly_next_tick = 0
 
         font_path = self._find_font()
         sdl_ttf.TTF_Init()
@@ -400,33 +414,52 @@ class UI:
 
         return len(visible_slice), total_lines
 
-    def draw_image(self, path, x, y, w, h, fit_aspect=False):
+    def draw_image(self, path, x, y, w, h, fit_aspect=False, align_left=False, fit_width=False):
         if not path or not os.path.exists(path):
-            return False
+            return 0
         if path not in self.tex_cache:
             tex = sdl_img.IMG_LoadTexture(self.renderer, path.encode("utf-8"))
             self.tex_cache[path] = tex
         tex = self.tex_cache.get(path)
         if not tex:
-            return False
+            return 0
 
-        if fit_aspect:
+        if fit_aspect or fit_width:
             iw = ctypes.c_int(0)
             ih = ctypes.c_int(0)
             sdl.SDL_QueryTexture(tex, None, None, ctypes.byref(iw), ctypes.byref(ih))
             if iw.value > 0 and ih.value > 0:
-                scale = min(w / iw.value, h / ih.value)
+                if fit_width:
+                    scale = w / iw.value
+                    if h and (ih.value * scale) > h:
+                        scale = h / ih.value
+                else:
+                    scale = min(w / iw.value, h / ih.value)
                 dw = int(iw.value * scale)
                 dh = int(ih.value * scale)
-                dx = int(x + (w - dw) // 2)
-                dy = int(y + (h - dh) // 2)
+                dx = int(x) if (align_left or fit_width) else int(x + (w - dw) // 2)
+                dy = int(y) if fit_width else int(y + (h - dh) // 2)
                 dst = SDL_Rect(dx, dy, dw, dh)
                 sdl.SDL_RenderCopy(self.renderer, tex, None, ctypes.byref(dst))
-                return True
+                return dh
 
         dst = SDL_Rect(int(x), int(y), int(w), int(h))
         sdl.SDL_RenderCopy(self.renderer, tex, None, ctypes.byref(dst))
-        return True
+        return int(h)
+
+    def get_image_size(self, path):
+        if not path or not os.path.exists(path):
+            return 0, 0
+        if path not in self.tex_cache:
+            tex = sdl_img.IMG_LoadTexture(self.renderer, path.encode("utf-8"))
+            self.tex_cache[path] = tex
+        tex = self.tex_cache.get(path)
+        if not tex:
+            return 0, 0
+        iw = ctypes.c_int(0)
+        ih = ctypes.c_int(0)
+        sdl.SDL_QueryTexture(tex, None, None, ctypes.byref(iw), ctypes.byref(ih))
+        return iw.value, ih.value
 
     def present(self):
         sdl.SDL_RenderPresent(self.renderer)
@@ -469,7 +502,20 @@ class UI:
                 if mapped:
                     actions.append(mapped)
             elif ev.type == SDL_CONTROLLERAXISMOTION:
-                if ev.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT:
+                if ev.caxis.axis == SDL_CONTROLLER_AXIS_LEFTY:
+                    if ev.caxis.value < -14000:
+                        if self.ly_dir != -1:
+                            self.ly_dir = -1
+                            self.ly_next_tick = sdl.SDL_GetTicks() + 300
+                            actions.append("STICK_UP")
+                    elif ev.caxis.value > 14000:
+                        if self.ly_dir != 1:
+                            self.ly_dir = 1
+                            self.ly_next_tick = sdl.SDL_GetTicks() + 300
+                            actions.append("STICK_DOWN")
+                    elif abs(ev.caxis.value) < 8000:
+                        self.ly_dir = 0
+                elif ev.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT:
                     if ev.caxis.value > 16000 and not self.l2_held:
                         self.l2_held = True
                         actions.append("L2")
@@ -485,6 +531,13 @@ class UI:
                 mapped = key_map.get(ev.key.keysym.sym)
                 if mapped:
                     actions.append(mapped)
+        if self.ly_dir != 0:
+            now_tick = sdl.SDL_GetTicks()
+            if now_tick >= self.ly_next_tick:
+                self.ly_next_tick = now_tick + 140
+                actions.append("STICK_UP" if self.ly_dir == -1 else "STICK_DOWN")
+        return actions
+
         return actions
 
     def cleanup(self):
@@ -707,11 +760,13 @@ def cleanup_orphaned_library(library):
             del library[path]
             removed_entries += 1
 
-    used_posters = {
-        os.path.normpath(meta["poster"])
-        for meta in library.values()
-        if isinstance(meta, dict) and meta.get("poster")
-    }
+    used_posters = set()
+    for meta in library.values():
+        if isinstance(meta, dict):
+            if meta.get("poster"):
+                used_posters.add(os.path.normpath(meta["poster"]))
+            if meta.get("logo"):
+                used_posters.add(os.path.normpath(meta["logo"]))
 
     removed_images = 0
     if os.path.isdir(CACHE_DIR):
@@ -829,13 +884,71 @@ def _parse_xmltv_time(ts_str):
         return dt.replace(tzinfo=tz)
     return dt.astimezone()
 
-def fetch_and_load_xmltv(livetv_folder, xmltv_source):
-    """Fetches XMLTV from URL/file or LiveTV/xmltv.xml and filters strictly to local .m3u/.m3u8 files."""
+def _load_xml_sources(livetv_folder, xmltv_source):
+    """Collects parsed ElementTree roots from xmltv_source, any .txt/.url links, and all .xml files in LiveTV."""
     os.makedirs(CACHE_DIR, exist_ok=True)
-    cached_xml = os.path.join(CACHE_DIR, "xmltv_cached.xml")
-    xml_bytes = None
+    roots = []
+    sources = []
 
-    # Map .m3u / .m3u8 files inside LiveTV folder by lowercase filename stem
+    if xmltv_source:
+        sources.append(("primary", xmltv_source.strip()))
+
+    if os.path.isdir(livetv_folder):
+        for fn in sorted(os.listdir(livetv_folder)):
+            full = os.path.join(livetv_folder, fn)
+            ext = os.path.splitext(fn)[1].lower()
+            if ext == ".xml":
+                sources.append((fn, full))
+            elif ext in {".txt", ".url"}:
+                try:
+                    with open(full, "r", encoding="utf-8", errors="ignore") as f:
+                        url_line = f.readline().strip()
+                    if url_line and url_line != xmltv_source:
+                        sources.append((fn, url_line))
+                except OSError:
+                    pass
+
+    seen_targets = set()
+    for label, src in sources:
+        if not src or src in seen_targets:
+            continue
+        seen_targets.add(src)
+        xml_bytes = None
+        cache_key = hashlib.md5(src.encode("utf-8")).hexdigest()[:12]
+        cached_xml = os.path.join(CACHE_DIR, f"xmltv_{cache_key}.xml")
+
+        if os.path.isfile(src):
+            try:
+                with open(src, "rb") as f:
+                    xml_bytes = f.read()
+            except OSError:
+                pass
+        else:
+            try:
+                req = urllib.request.Request(src, headers={"User-Agent": "MuxCine/1.2"})
+                with urllib.request.urlopen(req, timeout=6) as resp:
+                    xml_bytes = resp.read()
+                with open(cached_xml, "wb") as f:
+                    f.write(xml_bytes)
+            except Exception as e:
+                print(f"XMLTV fetch failed for {label} ({e}), checking cache...")
+                if os.path.exists(cached_xml):
+                    try:
+                        with open(cached_xml, "rb") as f:
+                            xml_bytes = f.read()
+                    except OSError:
+                        pass
+
+        if xml_bytes:
+            try:
+                roots.append(ET.fromstring(xml_bytes))
+            except ET.ParseError as e:
+                print(f"XMLTV parse error in {label}: {e}")
+
+    return roots
+
+def fetch_and_load_xmltv(livetv_folder, xmltv_source):
+    """Fetches and merges all XMLTV guides in LiveTV and filters strictly to local .m3u/.m3u8 files."""
     m3u_map = {}
     if os.path.isdir(livetv_folder):
         for f in sorted(os.listdir(livetv_folder)):
@@ -846,38 +959,10 @@ def fetch_and_load_xmltv(livetv_folder, xmltv_source):
     if not m3u_map:
         raise RuntimeError("No .m3u or .m3u8 channels found in LiveTV.")
 
-    if xmltv_source and os.path.isfile(xmltv_source):
-        with open(xmltv_source, "rb") as f:
-            xml_bytes = f.read()
-        with open(cached_xml, "wb") as f:
-            f.write(xml_bytes)
-    elif xmltv_source:
-        try:
-            req = urllib.request.Request(xmltv_source, headers={"User-Agent": "MuxCine/1.0"})
-            with urllib.request.urlopen(req, timeout=6) as resp:
-                xml_bytes = resp.read()
-            with open(cached_xml, "wb") as f:
-                f.write(xml_bytes)
-        except Exception as e:
-            print(f"XMLTV fetch failed ({e}), checking local cache...")
-            if os.path.exists(cached_xml):
-                with open(cached_xml, "rb") as f:
-                    xml_bytes = f.read()
-
-    # If no xmltv_source is configured, look specifically for xmltv.xml (or any .xml) in LiveTV
-    if xml_bytes is None and not xmltv_source and os.path.isdir(livetv_folder):
-        local_xml = os.path.join(livetv_folder, "xmltv.xml")
-        if not os.path.isfile(local_xml):
-            local_xml = next(
-                (os.path.join(livetv_folder, fn) for fn in sorted(os.listdir(livetv_folder)) if fn.lower().endswith(".xml")),
-                None,
-            )
-        if local_xml and os.path.isfile(local_xml):
-            with open(local_xml, "rb") as f:
-                xml_bytes = f.read()
+    roots = _load_xml_sources(livetv_folder, xmltv_source)
 
     # No XMLTV available: return only local .m3u channels with has_guide=False
-    if xml_bytes is None:
+    if not roots:
         return [
             {
                 "id": stem,
@@ -889,65 +974,66 @@ def fetch_and_load_xmltv(livetv_folder, xmltv_source):
             for _, (stem, m_path) in sorted(m3u_map.items())
         ]
 
-    root = ET.fromstring(xml_bytes)
-
-    channels = {}
+    channels_by_m3u = {}
     channel_order = []
-    matched_m3u_paths = set()
 
-    for ch in root.findall("channel"):
-        cid = ch.attrib.get("id", "")
-        names = [dn.text.strip() for dn in ch.findall("display-name") if dn.text and dn.text.strip()]
-        cname = names[0] if names else cid or "Unknown Channel"
+    for root in roots:
+        local_cid_to_m3u = {}
 
-        matched_m3u = None
-        for candidate in names + [cid]:
-            key = candidate.lower().strip()
-            if key in m3u_map:
-                matched_m3u = m3u_map[key][1]
-                break
-        if not matched_m3u:
-            for stem_key, (_, m_path) in m3u_map.items():
-                if any(stem_key in n.lower() or n.lower() in stem_key for n in names):
-                    matched_m3u = m_path
+        for ch in root.findall("channel"):
+            cid = ch.attrib.get("id", "")
+            names = [dn.text.strip() for dn in ch.findall("display-name") if dn.text and dn.text.strip()]
+            cname = names[0] if names else cid or "Unknown Channel"
+
+            matched_m3u = None
+            for candidate in names + [cid]:
+                key = candidate.lower().strip()
+                if key in m3u_map:
+                    matched_m3u = m3u_map[key][1]
                     break
+            if not matched_m3u:
+                for stem_key, (_, m_path) in m3u_map.items():
+                    if any(stem_key in n.lower() or n.lower() in stem_key for n in names):
+                        matched_m3u = m_path
+                        break
 
-        # Skip XMLTV channels that do not have a matching .m3u file in LiveTV
-        if not matched_m3u:
-            continue
+            if not matched_m3u:
+                continue
 
-        matched_m3u_paths.add(matched_m3u)
-        channels[cid] = {
-            "id": cid,
-            "name": cname,
-            "m3u_path": matched_m3u,
-            "programmes": [],
-            "has_guide": True,
-        }
-        channel_order.append(cid)
+            local_cid_to_m3u[cid] = matched_m3u
+            if matched_m3u not in channels_by_m3u:
+                channels_by_m3u[matched_m3u] = {
+                    "id": cid,
+                    "name": cname,
+                    "m3u_path": matched_m3u,
+                    "programmes": [],
+                    "has_guide": True,
+                }
+                channel_order.append(matched_m3u)
 
-    for prog in root.findall("programme"):
-        cid = prog.attrib.get("channel", "")
-        if cid not in channels:
-            continue
-        start_dt = _parse_xmltv_time(prog.attrib.get("start", ""))
-        stop_dt = _parse_xmltv_time(prog.attrib.get("stop", ""))
-        title_el = prog.find("title")
-        channels[cid]["programmes"].append({
-            "start": start_dt,
-            "stop": stop_dt,
-            "title": (title_el.text or "Untitled").strip() if title_el is not None else "Untitled",
-        })
+        for prog in root.findall("programme"):
+            cid = prog.attrib.get("channel", "")
+            m_path = local_cid_to_m3u.get(cid)
+            if not m_path:
+                continue
+            start_dt = _parse_xmltv_time(prog.attrib.get("start", ""))
+            stop_dt = _parse_xmltv_time(prog.attrib.get("stop", ""))
+            title_el = prog.find("title")
+            channels_by_m3u[m_path]["programmes"].append({
+                "start": start_dt,
+                "stop": stop_dt,
+                "title": (title_el.text or "Untitled").strip() if title_el is not None else "Untitled",
+            })
 
     result = []
-    for cid in channel_order:
-        ch_data = channels[cid]
+    for m_path in channel_order:
+        ch_data = channels_by_m3u[m_path]
         ch_data["programmes"].sort(key=lambda p: p["start"] or datetime.min.replace(tzinfo=timezone.utc))
         result.append(ch_data)
 
-    # Include any remaining local .m3u files that weren't listed in xmltv.xml
+    # Include any remaining local .m3u files that weren't listed in any XMLTV file
     for _, (stem, m_path) in sorted(m3u_map.items()):
-        if m_path not in matched_m3u_paths:
+        if m_path not in channels_by_m3u:
             result.append({
                 "id": stem,
                 "name": stem,
@@ -1076,6 +1162,91 @@ def detect_preferred_lang(local_title, item, api_key, media_type="tv", configure
 
     return None
 
+class _SDL_Surface_Header(ctypes.Structure):
+    _fields_ = [
+        ("flags", ctypes.c_uint32),
+        ("format", ctypes.c_void_p),
+        ("w", ctypes.c_int),
+        ("h", ctypes.c_int),
+        ("pitch", ctypes.c_int),
+        ("pixels", ctypes.c_void_p),
+    ]
+
+def trim_transparent_png(png_path):
+    """Uses SDL2_image to trim empty transparent margins from any PNG format (including interlaced)."""
+    surf_ptr = sdl_img.IMG_Load(png_path.encode("utf-8"))
+    if not surf_ptr:
+        return
+    try:
+        surf = ctypes.cast(surf_ptr, ctypes.POINTER(_SDL_Surface_Header)).contents
+        w, h, pitch = surf.w, surf.h, surf.pitch
+        if w <= 0 or h <= 0 or not surf.pixels:
+            return
+        bpp = pitch // w
+        if bpp != 4:
+            return
+
+        sdl.SDL_LockSurface(surf_ptr)
+        try:
+            buf = (ctypes.c_uint8 * (h * pitch)).from_address(surf.pixels)
+            min_x, min_y, max_x, max_y = w, h, -1, -1
+            for y in range(h):
+                row_off = y * pitch
+                for x in range(w):
+                    if buf[row_off + x * 4 + 3] > 10:
+                        if x < min_x: min_x = x
+                        if x > max_x: max_x = x
+                        if y < min_y: min_y = y
+                        if y > max_y: max_y = y
+        finally:
+            sdl.SDL_UnlockSurface(surf_ptr)
+
+        if max_x < min_x or max_y < min_y:
+            return
+        if min_x == 0 and min_y == 0 and max_x == w - 1 and max_y == h - 1:
+            return
+
+        import struct, zlib
+        nw, nh = max_x - min_x + 1, max_y - min_y + 1
+        sdl.SDL_LockSurface(surf_ptr)
+        try:
+            buf = (ctypes.c_uint8 * (h * pitch)).from_address(surf.pixels)
+            raw_rows = bytearray()
+            for y in range(min_y, max_y + 1):
+                raw_rows.append(0)
+                start = y * pitch + min_x * 4
+                end = y * pitch + (max_x + 1) * 4
+                raw_rows.extend(buf[start:end])
+        finally:
+            sdl.SDL_UnlockSurface(surf_ptr)
+
+        def _chunk(ct, cd):
+            return struct.pack(">I", len(cd)) + ct + cd + struct.pack(">I", zlib.crc32(ct + cd) & 0xFFFFFFFF)
+
+        ihdr = struct.pack(">IIBBBBB", nw, nh, 8, 6, 0, 0, 0)
+        out = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(bytes(raw_rows), 6)) + _chunk(b"IEND", b"")
+        with open(png_path, "wb") as f:
+            f.write(out)
+    finally:
+        sdl.SDL_FreeSurface(surf_ptr)
+
+def download_image(img_path, local_dest, size="w342", force=False):
+    if not img_path:
+        return None
+    if os.path.exists(local_dest) and not force:
+        if local_dest.lower().endswith(".png"):
+            trim_transparent_png(local_dest)
+        return local_dest
+    os.makedirs(os.path.dirname(local_dest), exist_ok=True)
+    url = "https://" + "image.tmdb.org" + "/t/p/" + f"{size}{img_path}"
+    try:
+        urllib.request.urlretrieve(url, local_dest)
+        if local_dest.lower().endswith(".png"):
+            trim_transparent_png(local_dest)
+        return local_dest
+    except Exception:
+        return None
+
 def download_image(img_path, local_dest, size="w342", force=False):
     if not img_path:
         return None
@@ -1096,6 +1267,86 @@ def is_tv_show_folder(folder_path):
             return True
     return False
 
+def _count_scrape_items(targets):
+    """Counts total episodes and movie files across selected folders for the progress bar."""
+    total = 0
+    for root_folder in targets:
+        if not os.path.isdir(root_folder):
+            continue
+        root_lower = os.path.basename(root_folder).lower()
+        is_shows_root = root_lower in {"shows", "cartoons", "anime", "programas", "comicas"}
+        for entry in sorted(os.listdir(root_folder)):
+            full_path = os.path.join(root_folder, entry)
+            if os.path.isdir(full_path) and (is_shows_root or is_tv_show_folder(full_path)):
+                for s_entry in sorted(os.listdir(full_path)):
+                    s_path = os.path.join(full_path, s_entry)
+                    if os.path.isdir(s_path):
+                        for ep_file in os.listdir(s_path):
+                            if os.path.splitext(ep_file)[1].lower() in VIDEO_EXTS:
+                                total += 1
+            else:
+                if os.path.isfile(full_path) and os.path.splitext(entry)[1].lower() in VIDEO_EXTS:
+                    total += 1
+                elif os.path.isdir(full_path):
+                    if any(os.path.splitext(f)[1].lower() in VIDEO_EXTS for f in os.listdir(full_path)):
+                        total += 1
+    return max(1, total)
+
+def _render_scrape_progress(ui, folder_name, breadcrumb, done, total, scraped_count, lang_label=""):
+    """Draws the 640x480 scraping progress screen with progress bar and Stop Scraping button."""
+    ui.clear()
+    ui.fill_rect(0, 0, SCREEN_W, 42, *THEME["panel"])
+    ui.draw_text(ui.font_lg, "Scraping TMDB Metadata...", 16, 9, color=THEME["gold"], max_w=420)
+    status_txt = get_status_bar_text()
+    hw = ui.text_width(ui.font_md, status_txt)
+    ui.draw_text(ui.font_md, status_txt, SCREEN_W - hw - 16, 12, color=THEME["text"])
+
+    ui.draw_text(ui.font_md, f"Folder: {folder_name}", 24, 62, color=THEME["text_muted"], max_w=SCREEN_W - 48)
+    if lang_label:
+        ui.draw_text(ui.font_md, f"Language: {lang_label}", 24, 86, color=THEME["gold_soft"], max_w=SCREEN_W - 48)
+    ui.draw_text(ui.font_md, breadcrumb, 24, 114, color=THEME["text"], max_w=SCREEN_W - 48)
+
+    # Progress Bar
+    bx, by, bw, bh = 24, 156, SCREEN_W - 48, 34
+    ui.fill_rect(bx, by, bw, bh, *THEME["panel"])
+    ui.draw_rect(bx, by, bw, bh, *THEME["gold"], thickness=2)
+
+    ratio = min(1.0, max(0.0, done / max(1, total)))
+    fill_w = int((bw - 6) * ratio)
+    if fill_w > 0:
+        ui.fill_rect(bx + 3, by + 3, fill_w, bh - 6, *THEME["gold"])
+
+    pct_txt = f"{int(ratio * 100)}%  ({done}/{total})"
+    pw = ui.text_width(ui.font_md, pct_txt)
+    ui.draw_text(
+        ui.font_md,
+        pct_txt,
+        bx + (bw - pw) // 2,
+        by + 7,
+        color=THEME["bg"] if ratio > 0.52 else THEME["text"],
+    )
+
+    ui.draw_text(ui.font_sm, f"Updated items: {scraped_count}", 24, 202, color=THEME["gold_soft"])
+
+    # Stop Scraping Button (highlighted in gold)
+    stop_w, stop_h = 240, 38
+    stop_x = (SCREEN_W - stop_w) // 2
+    stop_y = 376
+    ui.fill_rect(stop_x, stop_y, stop_w, stop_h, *THEME["gold"])
+    ui.draw_rect(stop_x - 2, stop_y - 2, stop_w + 4, stop_h + 4, *THEME["gold_soft"], thickness=2)
+    stop_lbl = "Stop Scraping"
+    sx = stop_x + (stop_w - ui.text_width(ui.font_md, stop_lbl)) // 2
+    ui.draw_text(ui.font_md, stop_lbl, sx, stop_y + 9, color=THEME["bg"])
+
+    ui.fill_rect(0, SCREEN_H - 30, SCREEN_W, 30, *THEME["panel"])
+    ui.draw_text(ui.font_sm, "[A / B / START] Stop Scraping & Save Progress", 14, SCREEN_H - 22, color=THEME["text"], max_w=612)
+    ui.present()
+
+    for act in ui.poll_input():
+        if act in ("A", "B", "START", "QUIT"):
+            return True
+    return False
+
 def scrape_selected_folders(ui, config, library):
     api_key = config.get("tmdb_api_key", "").strip()
     targets = config.get("scrape_folders", [])
@@ -1111,23 +1362,29 @@ def scrape_selected_folders(ui, config, library):
 
     os.makedirs(CACHE_DIR, exist_ok=True)
     scraped_count = 0
+    done_items = 0
+    stop_requested = False
+    lang_label = dict(SCRAPE_LANGUAGES).get(configured_lang, configured_lang)
+    total_items = _count_scrape_items(targets)
 
     for root_folder in targets:
-        if not os.path.isdir(root_folder):
+        if stop_requested or not os.path.isdir(root_folder):
             continue
+        folder_label = os.path.basename(root_folder)
         entries = sorted(os.listdir(root_folder))
-        for idx, entry in enumerate(entries):
+        for entry in entries:
+            if stop_requested:
+                break
             full_path = os.path.join(root_folder, entry)
-            ui.clear()
-            ui.draw_text(ui.font_lg, "Scraping TMDB Metadata...", 24, 24, color=(110, 190, 255))
-            ui.draw_text(ui.font_md, f"Folder: {os.path.basename(root_folder)}", 24, 64)
-            ui.draw_text(ui.font_md, f"Item ({idx + 1}/{len(entries)}): {entry}", 24, 92, max_w=590)
-            ui.present()
 
             try:
-                root_lower = os.path.basename(root_folder).lower()
+                root_lower = folder_label.lower()
                 is_shows_root = root_lower in {"shows", "cartoons", "anime", "programas", "comicas"}
                 if os.path.isdir(full_path) and (is_shows_root or is_tv_show_folder(full_path)):
+                    if _render_scrape_progress(ui, folder_label, f"{entry}", done_items, total_items, scraped_count, lang_label):
+                        stop_requested = True
+                        break
+
                     show_title, show_year = clean_title_and_year(entry, is_dir=True)
                     candidates = [show_title]
                     if "." in show_title:
@@ -1143,9 +1400,13 @@ def scrape_selected_folders(ui, config, library):
                             res = tmdb_get("/search/tv", api_key, {"query": cand}).get("results", [])
                         if res:
                             break
-                    print(f"TV search '{entry}' -> candidates={candidates}, year={show_year}, matches={len(res)}")
                     if not res:
+                        for s_e in os.listdir(full_path):
+                            sp = os.path.join(full_path, s_e)
+                            if os.path.isdir(sp):
+                                done_items += sum(1 for f in os.listdir(sp) if os.path.splitext(f)[1].lower() in VIDEO_EXTS)
                         continue
+
                     show = res[0]
                     tv_id = show["id"]
 
@@ -1163,10 +1424,36 @@ def scrape_selected_folders(ui, config, library):
                         os.path.join(CACHE_DIR, f"tv_{tv_id}.jpg"),
                         size="w342",
                     )
+
+                    logo_file = None
+                    try:
+                        lang_prefix = (pref_lang or "en")[:2]
+                        inc_langs = f"{lang_prefix},en,null" if lang_prefix != "en" else "en,null"
+                        imgs_data = tmdb_get(f"/tv/{tv_id}/images", api_key, {"include_image_language": inc_langs})
+                        png_logos = [
+                            lg for lg in imgs_data.get("logos", [])
+                            if str(lg.get("file_path", "")).lower().endswith(".png")
+                        ]
+                        png_logos.sort(
+                            key=lambda lg: (
+                                0 if lg.get("iso_639_1") == lang_prefix else (1 if lg.get("iso_639_1") == "en" else 2),
+                                -float(lg.get("vote_average", 0)),
+                            )
+                        )
+                        if png_logos:
+                            logo_file = download_image(
+                                png_logos[0]["file_path"],
+                                os.path.join(CACHE_DIR, f"tv_{tv_id}_logo.png"),
+                                size="w500",
+                            )
+                    except Exception:
+                        pass
+
+                    resolved_show_name = show.get("name", show_title)
                     library[full_path] = {
                         "type": "tv_show",
                         "orientation": "portrait",
-                        "title": show.get("name", show_title),
+                        "title": resolved_show_name,
                         "year": (show.get("first_air_date") or "")[:4],
                         "overview": show.get("overview", ""),
                         "poster": poster_file or find_folder_image(full_path),
@@ -1174,6 +1461,8 @@ def scrape_selected_folders(ui, config, library):
                     scraped_count += 1
 
                     for s_entry in sorted(os.listdir(full_path)):
+                        if stop_requested:
+                            break
                         s_path = os.path.join(full_path, s_entry)
                         if not os.path.isdir(s_path):
                             continue
@@ -1208,11 +1497,16 @@ def scrape_selected_folders(ui, config, library):
                             ep_full = os.path.join(s_path, ep_file)
                             if os.path.splitext(ep_file)[1].lower() not in VIDEO_EXTS:
                                 continue
+
+                            breadcrumb = f"{resolved_show_name} > {s_entry} > {ep_file}"
+                            if _render_scrape_progress(ui, folder_label, breadcrumb, done_items, total_items, scraped_count, lang_label):
+                                stop_requested = True
+                                break
+
                             s_parsed, e_parsed = parse_season_ep(ep_file)
                             s_num = s_parsed if s_parsed is not None else season_num
                             ep_meta = ep_lookup.get(e_parsed or 0, {})
 
-                            # Fallback to individual episode endpoint if still_path missing in season list
                             if e_parsed and not ep_meta.get("still_path"):
                                 try:
                                     ep_meta = tmdb_get(f"/tv/{tv_id}/season/{s_num}/episode/{e_parsed}", api_key, lang=pref_lang)
@@ -1227,20 +1521,48 @@ def scrape_selected_folders(ui, config, library):
                                     size="w500",
                                 )
 
+                            directors = [
+                                c.get("name")
+                                for c in ep_meta.get("crew", [])
+                                if c.get("job") == "Director" and c.get("name")
+                            ]
+                            director_str = ", ".join(directors)
+
+                            raw_air = ep_meta.get("air_date") or show.get("first_air_date") or ""
+                            air_date_fmt = raw_air
+                            if len(raw_air) >= 10:
+                                try:
+                                    dt_air = datetime.strptime(raw_air[:10], "%Y-%m-%d")
+                                    air_date_fmt = f"{dt_air.strftime('%b')} {dt_air.day}, {dt_air.year}"
+                                except ValueError:
+                                    pass
+
+                            ep_runtime = ep_meta.get("runtime")
+                            runtime_str = f"{ep_runtime} minutes" if ep_runtime else ""
                             ep_label = f"S{s_num:02d}E{(e_parsed or 0):02d}" if e_parsed else ""
                             ep_title = ep_meta.get("name") or clean_title_and_year(ep_file)[0]
                             display_ep_title = f"{ep_label} - {ep_title}" if ep_label else ep_title
+                            season_ep_text = f"Season {s_num:02d}, Episode {(e_parsed or 0):02d}" if e_parsed else ""
+
                             library[ep_full] = {
                                 "type": "episode",
                                 "orientation": "landscape",
                                 "title": display_ep_title,
-                                "subtitle": f"{show.get('name', show_title)} ({ep_label})".strip(),
-                                "year": (ep_meta.get("air_date") or show.get("first_air_date") or "")[:4],
+                                "show_title": resolved_show_name,
+                                "episode_title": ep_title,
+                                "season_ep_label": season_ep_text,
+                                "subtitle": f"{resolved_show_name} ({ep_label})".strip(),
+                                "year": raw_air[:4],
+                                "air_date": air_date_fmt,
+                                "director": director_str,
+                                "runtime": runtime_str,
                                 "overview": ep_meta.get("overview") or show.get("overview", ""),
                                 "poster": ep_still or s_poster or poster_file,
+                                "logo": logo_file,
                                 "has_still": bool(ep_still),
                             }
                             scraped_count += 1
+                            done_items += 1
 
                 else:
                     target_video = None
@@ -1254,6 +1576,11 @@ def scrape_selected_folders(ui, config, library):
                     if not target_video:
                         continue
 
+                    breadcrumb = f"{folder_label} > {os.path.basename(target_video)}"
+                    if _render_scrape_progress(ui, folder_label, breadcrumb, done_items, total_items, scraped_count, lang_label):
+                        stop_requested = True
+                        break
+
                     m_title, m_year = clean_title_and_year(entry, is_dir=os.path.isdir(full_path))
                     params = {"query": m_title}
                     if m_year:
@@ -1262,6 +1589,7 @@ def scrape_selected_folders(ui, config, library):
                     if not res and m_year:
                         res = tmdb_get("/search/movie", api_key, {"query": m_title}).get("results", [])
                     if not res:
+                        done_items += 1
                         continue
                     movie = res[0]
                     mv_id = movie["id"]
@@ -1280,6 +1608,7 @@ def scrape_selected_folders(ui, config, library):
                         os.path.join(CACHE_DIR, f"mv_{mv_id}.jpg"),
                         size="w342",
                     )
+
                     meta = {
                         "type": "movie",
                         "orientation": "portrait",
@@ -1292,10 +1621,13 @@ def scrape_selected_folders(ui, config, library):
                     if os.path.isdir(full_path):
                         library[full_path] = meta
                     scraped_count += 1
+                    done_items += 1
             except Exception as e:
                 print(f"Scrape error on {entry}: {e}")
 
     save_json(LIBRARY_PATH, library)
+    if stop_requested:
+        return f"Scraping stopped! Saved {scraped_count} item{'s' if scraped_count != 1 else ''}."
     return f"Scrape complete! Updated {scraped_count} items."
 
 # ==============================================================================
@@ -1401,10 +1733,17 @@ class MuxCineApp:
                     "type": meta.get("type", "episode" if is_ep else "video"),
                     "orientation": meta.get("orientation", "landscape" if is_ep else "portrait"),
                     "title": meta.get("title", t) if scrapable else os.path.splitext(entry)[0],
+                    "show_title": meta.get("show_title", ""),
+                    "episode_title": meta.get("episode_title", ""),
+                    "season_ep_label": meta.get("season_ep_label", ""),
                     "subtitle": meta.get("subtitle", ""),
                     "year": meta.get("year", y),
+                    "air_date": meta.get("air_date", ""),
+                    "director": meta.get("director", ""),
+                    "runtime": meta.get("runtime", ""),
                     "overview": meta.get("overview", ""),
                     "poster": meta.get("poster") or find_folder_image(folder_path),
+                    "logo": meta.get("logo"),
                 })
             elif not scrapable and os.path.splitext(entry)[1].lower() == ".xml":
                 self.items.append({
@@ -1681,8 +2020,15 @@ class MuxCineApp:
             selected = idx == self.sel_idx
             self.ui.fill_rect(x, y, card_w, card_h, *THEME["panel"])
 
-            self.ui.fill_rect(x + 4, y + 4, card_w - 8, poster_h, *THEME["bg"])
-            if not self.ui.draw_image(item.get("poster"), x + 4, y + 4, card_w - 8, poster_h, fit_aspect=landscape):
+            img_x, img_y, img_w, img_h = x + 4, y + 4, card_w - 8, poster_h
+            if landscape and item.get("poster"):
+                iw, ih = self.ui.get_image_size(item.get("poster"))
+                if iw > 0 and ih > 0 and (iw / ih) < 1.55:
+                    img_w = int(poster_h * (iw / ih))
+                    img_x = x + (card_w - img_w) // 2
+
+            self.ui.fill_rect(img_x, img_y, img_w, img_h, *THEME["bg"])
+            if not self.ui.draw_image(item.get("poster"), img_x, img_y, img_w, img_h, fit_aspect=landscape):
                 self.ui.fill_rect(x + 4, y + 4, card_w - 8, poster_h, 24, 48, 96)
                 tag = "FOLDER" if item["is_dir"] else ("EPISODE" if landscape else "VIDEO")
                 tx = x + (card_w - self.ui.text_width(self.ui.font_sm, tag)) // 2
@@ -1748,18 +2094,19 @@ class MuxCineApp:
                 text_x += 48
             else:
                 w_status = get_watch_status(item["path"], self.library)
+                by = y + 11  # 14x14 badge centered in 36px row (y+11 to y+25)
                 if w_status == "in_progress":
-                    self.ui.fill_rect(text_x, y + 10, 16, 16, 235, 155, 30)
-                    self.ui.fill_rect(text_x + 4, y + 13, 3, 10, 255, 255, 255)
-                    self.ui.fill_rect(text_x + 9, y + 13, 3, 10, 255, 255, 255)
-                    text_x += 24
+                    self.ui.fill_rect(text_x, by, 14, 14, 235, 155, 30)
+                    self.ui.fill_rect(text_x + 3, by + 3, 3, 8, 255, 255, 255)
+                    self.ui.fill_rect(text_x + 8, by + 3, 3, 8, 255, 255, 255)
+                    text_x += 22
                 elif w_status == "watched":
-                    self.ui.fill_rect(text_x, y + 10, 16, 16, 38, 175, 96)
+                    self.ui.fill_rect(text_x, by, 14, 14, 38, 175, 96)
                     for i in range(3):
-                        self.ui.fill_rect(text_x + 3 + i, y + 17 + i, 2, 2, 255, 255, 255)
+                        self.ui.fill_rect(text_x + 2 + i, by + 6 + i, 2, 2, 255, 255, 255)
                     for i in range(5):
-                        self.ui.fill_rect(text_x + 5 + i, y + 19 - i, 2, 2, 255, 255, 255)
-                    text_x += 24
+                        self.ui.fill_rect(text_x + 4 + i, by + 8 - i, 2, 2, 255, 255, 255)
+                    text_x += 22
 
             self.ui.draw_text(
                 self.ui.font_md,
@@ -1907,53 +2254,142 @@ class MuxCineApp:
     def render_detail(self):
         self.ui.clear()
         item = self.detail_item
-        self.draw_header("Media Details", "[L1/R1] Scroll   [B] Back")
+        self.draw_header("Media Details", "[Stick/L1/R1] Scroll   [B] Back")
 
         is_landscape = item.get("orientation") == "landscape" or item.get("type") == "episode"
         is_resumable = (get_watch_status(item["path"], self.library) == "in_progress")
 
         if is_landscape:
-            px, py, pw, ph = 24, 58, 260, 146
+            # Parse Show Title, Episode Name, and Season/Episode from existing or new metadata
+            show_name = item.get("show_title", "")
+            ep_name = item.get("episode_title", "")
+            se_label = item.get("season_ep_label", "")
+
+            if not show_name:
+                sub = item.get("subtitle", "")
+                m_sub = re.match(r"^(.*?)\s*\(S(\d+)E(\d+)\)$", sub)
+                if m_sub:
+                    show_name = m_sub.group(1).strip()
+                    se_label = f"Season {int(m_sub.group(2)):02d}, Episode {int(m_sub.group(3)):02d}"
+                else:
+                    show_name = sub or "Unknown Show"
+
+            if not ep_name:
+                raw_title = item.get("title", "")
+                m_title = re.match(r"^S(\d+)E(\d+)\s*-\s*(.*)$", raw_title)
+                if m_title:
+                    if not se_label:
+                        se_label = f"Season {int(m_title.group(1)):02d}, Episode {int(m_title.group(2)):02d}"
+                    ep_name = m_title.group(3).strip()
+                else:
+                    ep_name = raw_title
+
+            # Left Column Top: Screenshot (fills full 260px column width in true 4:3 or 16:9 aspect)
+            px, py, pw = 24, 58, 260
+            iw, ih = self.ui.get_image_size(item.get("poster"))
+            if iw > 0 and ih > 0:
+                ph = min(215, max(120, int(pw * (ih / iw))))
+            else:
+                ph = 146
             self.ui.fill_rect(px - 2, py - 2, pw + 4, ph + 4, *THEME["gold"])
             self.ui.fill_rect(px, py, pw, ph, *THEME["panel"])
-            if not self.ui.draw_image(item.get("poster"), px, py, pw, ph, fit_aspect=True):
-                self.ui.draw_text(self.ui.font_md, "No Screenshot", px + 76, py + 64, color=THEME["text_muted"])
+            if not self.ui.draw_image(item.get("poster"), px, py, pw, ph):
+                self.ui.draw_text(self.ui.font_md, "No Screenshot", px + 76, py + (ph // 2) - 8, color=THEME["text_muted"])
 
+            # Right Column: Clearlogo + Episode Title + Episode Details + Synopsis
             rx = 304
             rw = SCREEN_W - rx - 20
-            title_lines, _ = self.ui.draw_wrapped(
-                self.ui.font_lg, item["title"], rx, 56, rw, max_lines=2, line_h=25, color=THEME["text"]
-            )
-            y_cursor = 56 + title_lines * 25 + 4
-            if item.get("subtitle"):
-                self.ui.draw_text(self.ui.font_md, item["subtitle"], rx, y_cursor, color=THEME["gold"], max_w=rw)
-                y_cursor += 22
-            year_str = f"Aired: {item['year']}" if item.get("year") else "Year: Unknown"
-            self.ui.draw_text(self.ui.font_md, year_str, rx, y_cursor, color=THEME["text_muted"])
 
-            syn_y = 216
-            syn_lines = 6 if is_resumable else 8
+            # 1. Show Clearlogo (full right-column width, left-aligned)
+            logo_path = item.get("logo")
+            if logo_path and logo_path not in self.ui.tex_cache and os.path.exists(logo_path):
+                trim_transparent_png(logo_path)
+            logo_y, max_logo_h = 52, 130
+            drawn_h = self.ui.draw_image(logo_path, rx, logo_y, rw, max_logo_h, fit_width=True)
+            if drawn_h:
+                y_cursor = logo_y + drawn_h + 8
+            else:
+                show_lines, _ = self.ui.draw_wrapped(
+                    self.ui.font_lg, show_name, rx, logo_y, rw, max_lines=1, line_h=24, color=THEME["gold"]
+                )
+                y_cursor = logo_y + show_lines * 24 + 6
+
+            # 2. Episode Title (Large font, Gold)
+            ep_lines, _ = self.ui.draw_wrapped(
+                self.ui.font_lg, ep_name, rx, y_cursor, rw, max_lines=2, line_h=24, color=THEME["gold"]
+            )
+            y_cursor += ep_lines * 24 + 4
+
+            # 3. Season XX, Episode XX (Small font, White)
+            if se_label:
+                self.ui.draw_text(self.ui.font_sm, se_label, rx, y_cursor, color=THEME["text"], max_w=rw)
+                y_cursor += 17
+
+            # 4. Air Date (Small font, White)
+            air_disp = item.get("air_date") or item.get("year") or "Unknown"
+            self.ui.draw_text(self.ui.font_sm, f"Air Date: {air_disp}", rx, y_cursor, color=THEME["text"], max_w=rw)
+            y_cursor += 17
+
+            # 5. Directed by (Small font, White)
+            dir_disp = item.get("director") or "Unknown"
+            self.ui.draw_text(self.ui.font_sm, f"Directed by: {dir_disp}", rx, y_cursor, color=THEME["text"], max_w=rw)
+            y_cursor += 17
+
+            # 6. Runtime (Small font, White)
+            run_disp = item.get("runtime") or "Unknown"
+            self.ui.draw_text(self.ui.font_sm, f"Runtime: {run_disp}", rx, y_cursor, color=THEME["text"], max_w=rw)
+            y_cursor += 17 + 14  # One empty line below Runtime
+
+            # 7. Episode Synopsis inside the right column down to the footer margin
+            syn_lines = max(3, (438 - y_cursor) // 18)
             _, total_syn = self.ui.draw_wrapped(
                 self.ui.font_sm,
                 item.get("overview") or "No synopsis available. Press [X] on the folder screen to scrape TMDB metadata.",
-                24,
-                syn_y,
-                SCREEN_W - 48,
+                rx,
+                y_cursor,
+                rw,
                 max_lines=syn_lines,
-                line_h=19,
+                line_h=18,
                 color=THEME["text"],
                 scroll_offset=self.detail_scroll,
             )
             self.detail_max_scroll = max(0, total_syn - syn_lines)
+
+            # Left Column Bottom: Stacked Action Buttons
+            bx, bw = 24, 260
+            if is_resumable:
+                by1, bh = 356, 36
+                sel1 = (self.detail_btn_idx == 0)
+                self.ui.fill_rect(bx, by1, bw, bh, *(THEME["gold"] if sel1 else THEME["panel"]))
+                self.ui.draw_rect(bx - 2, by1 - 2, bw + 4, bh + 4, *(THEME["gold_soft"] if sel1 else THEME["gold"]), thickness=2 if sel1 else 1)
+                lbl1 = "Resume Playback"
+                lx1 = bx + (bw - self.ui.text_width(self.ui.font_md, lbl1)) // 2
+                self.ui.draw_text(self.ui.font_md, lbl1, lx1, by1 + 8, color=THEME["bg"] if sel1 else THEME["text"])
+
+                by2 = 400
+                sel2 = (self.detail_btn_idx == 1)
+                self.ui.fill_rect(bx, by2, bw, bh, *(THEME["gold"] if sel2 else THEME["panel"]))
+                self.ui.draw_rect(bx - 2, by2 - 2, bw + 4, bh + 4, *(THEME["gold_soft"] if sel2 else THEME["gold"]), thickness=2 if sel2 else 1)
+                lbl2 = "Play From Beginning"
+                lx2 = bx + (bw - self.ui.text_width(self.ui.font_md, lbl2)) // 2
+                self.ui.draw_text(self.ui.font_md, lbl2, lx2, by2 + 8, color=THEME["bg"] if sel2 else THEME["text"])
+            else:
+                by, bh = 392, 38
+                self.ui.fill_rect(bx, by, bw, bh, *THEME["gold"])
+                self.ui.draw_rect(bx - 2, by - 2, bw + 4, bh + 4, *THEME["gold_soft"], thickness=2)
+                lbl = "Play Video"
+                lx = bx + (bw - self.ui.text_width(self.ui.font_md, lbl)) // 2
+                self.ui.draw_text(self.ui.font_md, lbl, lx, by + 9, color=THEME["bg"])
         else:
-            px, py, pw, ph = 26, 62, 210, 315
+            # Portrait Movie Layout
+            px, py, pw, ph = 22, 58, 250, 375
             self.ui.fill_rect(px - 2, py - 2, pw + 4, ph + 4, *THEME["gold"])
             self.ui.fill_rect(px, py, pw, ph, *THEME["panel"])
             if not self.ui.draw_image(item.get("poster"), px, py, pw, ph):
-                self.ui.draw_text(self.ui.font_md, "No Poster", px + 64, py + 145, color=THEME["text_muted"])
+                self.ui.draw_text(self.ui.font_md, "No Poster", px + 84, py + 175, color=THEME["text_muted"])
 
-            rx = 258
-            rw = SCREEN_W - rx - 24
+            rx = 294
+            rw = SCREEN_W - rx - 20
             title_lines, _ = self.ui.draw_wrapped(
                 self.ui.font_lg, item["title"], rx, 58, rw, max_lines=2, line_h=25, color=THEME["text"]
             )
@@ -1982,28 +2418,27 @@ class MuxCineApp:
             )
             self.detail_max_scroll = max(0, total_syn - syn_lines)
 
-        bx = 24 if is_landscape else rx
-        bw = 230
+            bx = rx
+            bw = rw
+            if is_resumable:
+                by1, bh = 356, 36
+                sel1 = (self.detail_btn_idx == 0)
+                self.ui.fill_rect(bx, by1, bw, bh, *(THEME["gold"] if sel1 else THEME["panel"]))
+                self.ui.draw_rect(bx - 2, by1 - 2, bw + 4, bh + 4, *(THEME["gold_soft"] if sel1 else THEME["gold"]), thickness=2 if sel1 else 1)
+                self.ui.draw_text(self.ui.font_md, "Resume Playback", bx + 18, by1 + 8, color=THEME["bg"] if sel1 else THEME["text"])
 
-        if is_resumable:
-            by1, bh = 356, 36
-            sel1 = (self.detail_btn_idx == 0)
-            self.ui.fill_rect(bx, by1, bw, bh, *(THEME["gold"] if sel1 else THEME["panel"]))
-            self.ui.draw_rect(bx - 2, by1 - 2, bw + 4, bh + 4, *(THEME["gold_soft"] if sel1 else THEME["gold"]), thickness=2 if sel1 else 1)
-            self.ui.draw_text(self.ui.font_md, "Resume Playback", bx + 18, by1 + 8, color=THEME["bg"] if sel1 else THEME["text"])
+                by2 = 400
+                sel2 = (self.detail_btn_idx == 1)
+                self.ui.fill_rect(bx, by2, bw, bh, *(THEME["gold"] if sel2 else THEME["panel"]))
+                self.ui.draw_rect(bx - 2, by2 - 2, bw + 4, bh + 4, *(THEME["gold_soft"] if sel2 else THEME["gold"]), thickness=2 if sel2 else 1)
+                self.ui.draw_text(self.ui.font_md, "Play From Beginning", bx + 18, by2 + 8, color=THEME["bg"] if sel2 else THEME["text"])
+            else:
+                by, bh = 392, 38
+                self.ui.fill_rect(bx, by, bw, bh, *THEME["gold"])
+                self.ui.draw_rect(bx - 2, by - 2, bw + 4, bh + 4, *THEME["gold_soft"], thickness=2)
+                self.ui.draw_text(self.ui.font_md, "Play Video", bx + 18, by + 9, color=THEME["bg"])
 
-            by2 = 400
-            sel2 = (self.detail_btn_idx == 1)
-            self.ui.fill_rect(bx, by2, bw, bh, *(THEME["gold"] if sel2 else THEME["panel"]))
-            self.ui.draw_rect(bx - 2, by2 - 2, bw + 4, bh + 4, *(THEME["gold_soft"] if sel2 else THEME["gold"]), thickness=2 if sel2 else 1)
-            self.ui.draw_text(self.ui.font_md, "Play From Beginning", bx + 18, by2 + 8, color=THEME["bg"] if sel2 else THEME["text"])
-        else:
-            by, bh = 392, 38
-            self.ui.fill_rect(bx, by, bw, bh, *THEME["gold"])
-            self.ui.draw_rect(bx - 2, by - 2, bw + 4, bh + 4, *THEME["gold_soft"], thickness=2)
-            self.ui.draw_text(self.ui.font_md, "Play Video", bx + 18, by + 9, color=THEME["bg"])
-
-        scroll_tag = f"  [L1/R1] Scroll ({self.detail_scroll + 1}/{self.detail_max_scroll + 1})" if getattr(self, "detail_max_scroll", 0) > 0 else ""
+        scroll_tag = f"  [Stick/L1/R1] Scroll ({self.detail_scroll + 1}/{self.detail_max_scroll + 1})" if getattr(self, "detail_max_scroll", 0) > 0 else ""
         self.draw_footer(self.status_msg or f"{os.path.basename(item['path'])}{scroll_tag}")
         self.ui.present()
 
@@ -2023,10 +2458,10 @@ class MuxCineApp:
 
         lang_code = self.config.get("scrape_language", "auto")
         lang_disp = dict(SCRAPE_LANGUAGES).get(lang_code, lang_code)
-        y0 = 54
-        self.ui.fill_rect(16, y0 - 3, SCREEN_W - 32, 32, *(THEME["panel_hi"] if self.sel_idx == 0 else THEME["panel"]))
+        y0 = 50
+        self.ui.fill_rect(16, y0 - 2, SCREEN_W - 32, 30, *(THEME["panel_hi"] if self.sel_idx == 0 else THEME["panel"]))
         if self.sel_idx == 0:
-            self.ui.draw_rect(16, y0 - 3, SCREEN_W - 32, 32, *THEME["gold"], thickness=2)
+            self.ui.draw_rect(16, y0 - 2, SCREEN_W - 32, 30, *THEME["gold"], thickness=2)
         self.ui.draw_text(
             self.ui.font_md,
             f"[LANG] Scrape Language: {lang_disp}",
@@ -2036,14 +2471,21 @@ class MuxCineApp:
             max_w=SCREEN_W - 48,
         )
 
+        # Item 6: Legend for Scrape Language
+        if lang_code == "auto":
+            legend_txt = "Legend: Auto-Detect matches each title to its TMDB language automatically."
+        else:
+            legend_txt = f"Legend: Forces titles, synopses & logos to {lang_disp} when available."
+        self.ui.draw_text(self.ui.font_sm, legend_txt, 20, y0 + 33, color=THEME["text_muted"], max_w=SCREEN_W - 40)
+
         selected_set = set(self.config.get("scrape_folders", []))
         for idx, folder in enumerate(all_folders[:9]):
             row_idx = idx + 1
-            y = 94 + idx * 34
+            y = 108 + idx * 32
             is_cur = (row_idx == self.sel_idx)
-            self.ui.fill_rect(16, y - 3, SCREEN_W - 32, 30, *(THEME["panel_hi"] if is_cur else THEME["panel"]))
+            self.ui.fill_rect(16, y - 2, SCREEN_W - 32, 28, *(THEME["panel_hi"] if is_cur else THEME["panel"]))
             if is_cur:
-                self.ui.draw_rect(16, y - 3, SCREEN_W - 32, 30, *THEME["gold"], thickness=2)
+                self.ui.draw_rect(16, y - 2, SCREEN_W - 32, 28, *THEME["gold"], thickness=2)
             checked = "[X]" if folder in selected_set else "[  ]"
             self.ui.draw_text(
                 self.ui.font_md,
@@ -2560,11 +3002,11 @@ class MuxCineApp:
                 for act in self.ui.poll_input():
                     if act == "QUIT":
                         running = False
-                    elif act in ("L1", "L2"):
+                    elif act in ("L1", "L2", "STICK_UP"):
                         self.detail_scroll = max(0, self.detail_scroll - 1)
-                    elif act in ("R1", "R2"):
+                    elif act in ("R1", "R2", "STICK_DOWN"):
                         self.detail_scroll = min(getattr(self, "detail_max_scroll", 0), self.detail_scroll + 1)
-                    elif act in ("UP", "DOWN") and is_resumable:
+                    elif act in ("UP", "DOWN", "LEFT", "RIGHT") and is_resumable:
                         self.detail_btn_idx = 1 - self.detail_btn_idx
                     elif act in ("A", "START"):
                         restart = is_resumable and (self.detail_btn_idx == 1)

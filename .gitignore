@@ -1,0 +1,26 @@
+# Personal configuration & API keys
+config.json
+configs/tmdb_key.txt
+
+# Scraped library database & cached artwork / EPG files
+library.json
+cache/
+
+# Device-specific backups & auto-generated runtime files
+configs/mpv_backup/
+input.conf
+mpv_play.log
+vcr_play.log
+playback_positions.json
+vcr_config.json
+
+# Python bytecode & cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
